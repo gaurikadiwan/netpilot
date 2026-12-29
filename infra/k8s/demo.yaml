@@ -1,0 +1,40 @@
+# Demo workloads for k8s_inspect: one healthy deployment, one broken.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: netpilot-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry
+  namespace: netpilot-demo
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: telemetry}
+  template:
+    metadata:
+      labels: {app: telemetry}
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+---
+# Broken on purpose: the image tag does not exist.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: collector
+  namespace: netpilot-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: collector}
+  template:
+    metadata:
+      labels: {app: collector}
+    spec:
+      containers:
+        - name: collector
+          image: nginx:does-not-exist

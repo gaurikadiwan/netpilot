@@ -15,5 +15,15 @@ services:
       timeout: 5s
       retries: 5
 
+  # Optional: only needed to `terraform apply` the sample in infra/terraform.
+  # Pinned because newer LocalStack images require an account token.
+  localstack:
+    image: localstack/localstack:4.14.0
+    profiles: ["localstack"]
+    environment:
+      SERVICES: ec2,iam,s3,sts
+    ports:
+      - "127.0.0.1:4566:4566"
+
 volumes:
   netpilot_pg_data:
