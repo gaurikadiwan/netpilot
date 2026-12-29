@@ -22,6 +22,13 @@ class Settings(BaseSettings):
     netpilot_api_token: str = "change-me-local-dev-token"
     netpilot_token_scopes: str = "read,plan"
 
+    # k8s_inspect only ever uses this kubeconfig context. "kind-netpilot" is
+    # the name kind gives a cluster called "netpilot".
+    kube_context: str = "kind-netpilot"
+
+    # tf_plan_analyze only reads files inside this directory.
+    tf_plan_dir: str = "./infra/plans"
+
     log_level: str = "INFO"
     audit_log_path: str = "./audit.log"
 

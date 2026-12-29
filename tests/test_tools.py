@@ -15,7 +15,12 @@ def test_list_tools_returns_registered_tools(client, auth_headers):
     resp = client.get("/mcp/tools", headers=auth_headers)
     assert resp.status_code == 200
     names = {tool["name"] for tool in resp.json()}
-    assert names == {"network_inventory", "config_validate"}
+    assert names == {
+        "config_validate",
+        "k8s_inspect",
+        "network_inventory",
+        "tf_plan_analyze",
+    }
 
 
 def test_network_inventory_returns_all_nodes(client, auth_headers):

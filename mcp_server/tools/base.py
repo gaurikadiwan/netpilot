@@ -2,7 +2,7 @@
 
 Each tool is a plain Python callable with a declared required scope and a
 Pydantic model describing its arguments. Keeping the registry independent of
-any transport (HTTP today, real MCP protocol in Milestone 2) means the tool
+any transport (HTTP today, real MCP protocol later) means the tool
 logic itself never has to change when the transport does.
 """
 
@@ -15,6 +15,10 @@ from typing import Any
 from pydantic import BaseModel
 
 from mcp_server.auth import CallerContext, Scope
+
+
+class ToolUnavailableError(Exception):
+    """Raised when something a tool depends on (e.g. a cluster) can't be reached."""
 
 
 @dataclass(frozen=True)

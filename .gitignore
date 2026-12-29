@@ -9,3 +9,15 @@ audit.log
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+
+# Terraform state and plans can contain secrets in plain text
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+infra/plans/*
+!infra/plans/sample.json
+
+# Kubeconfigs hold cluster credentials
+kubeconfig*
