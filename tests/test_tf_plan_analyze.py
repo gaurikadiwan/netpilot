@@ -4,13 +4,10 @@ import json
 
 import pytest
 
-from mcp_server.auth import CallerContext
-from mcp_server.auth import PermissionError as NetPilotPermissionError
 from mcp_server.config import settings
 from mcp_server.tools.tf_plan_analyze import tf_plan_analyze
 
 URL = "/mcp/tools/tf_plan_analyze/call"
-CTX = CallerContext(token="t", granted_scopes={"plan"})
 
 
 @pytest.fixture
@@ -46,12 +43,6 @@ def test_sample_plan_from_real_terraform(client, auth_headers):
     }
 
 
-def test_requires_plan_scope():
-    read_only = CallerContext(token="t", granted_scopes={"read"})
-    with pytest.raises(NetPilotPermissionError):
-        tf_plan_analyze(read_only, plan_file="sample.json")
-
-
 def test_missing_scope_returns_403(client, auth_headers, monkeypatch):
     monkeypatch.setattr(settings, "netpilot_token_scopes", "read")
     resp = client.post(URL, headers=auth_headers, json={"plan_file": "sample.json"})
@@ -68,7 +59,7 @@ def test_attribute_values_never_leave_the_tool(plan_dir):
             {"password": "new-secret", "port": 5432},
         ),
     )
-    result = tf_plan_analyze(CTX, plan_file="plan.json")
+    result = tf_plan_analyze(plan_file="plan.json")
     assert result.changes[0].changed_attributes == ["password"]
     assert "secret" not in result.model_dump_json()
 
@@ -76,14 +67,14 @@ def test_attribute_values_never_leave_the_tool(plan_dir):
 @pytest.mark.parametrize("actions", [["delete", "create"], ["create", "delete"]])
 def test_replacing_stateful_resource_is_high_risk(plan_dir, actions):
     write_plan(plan_dir, ("aws_db_instance", actions, {"engine": "a"}, {"engine": "b"}))
-    result = tf_plan_analyze(CTX, plan_file="plan.json")
+    result = tf_plan_analyze(plan_file="plan.json")
     assert result.summary["replace"] == 1
     assert result.risks[0].severity == "high"
 
 
 def test_deleting_stateless_resource_is_medium_risk(plan_dir):
     write_plan(plan_dir, ("aws_instance", ["delete"], {"ami": "a"}, None))
-    result = tf_plan_analyze(CTX, plan_file="plan.json")
+    result = tf_plan_analyze(plan_file="plan.json")
     assert result.summary["delete"] == 1
     assert [r.severity for r in result.risks] == ["medium"]
 
@@ -94,7 +85,7 @@ def test_no_op_and_read_are_ignored(plan_dir):
         ("aws_instance", ["no-op"], {"ami": "a"}, {"ami": "a"}),
         ("aws_ami", ["read"], None, {"id": "x"}),
     )
-    result = tf_plan_analyze(CTX, plan_file="plan.json")
+    result = tf_plan_analyze(plan_file="plan.json")
     assert result.changes == []
     assert result.risks == []
 
@@ -118,7 +109,7 @@ def test_no_op_and_read_are_ignored(plan_dir):
 )
 def test_flags_risky_settings(plan_dir, type_, after):
     write_plan(plan_dir, (type_, ["create"], None, after))
-    assert [r.severity for r in tf_plan_analyze(CTX, plan_file="plan.json").risks] == ["high"]
+    assert [r.severity for r in tf_plan_analyze(plan_file="plan.json").risks] == ["high"]
 
 
 @pytest.mark.parametrize(
@@ -131,7 +122,7 @@ def test_flags_risky_settings(plan_dir, type_, after):
 )
 def test_does_not_flag_safe_settings(plan_dir, type_, after):
     write_plan(plan_dir, (type_, ["create"], None, after))
-    assert tf_plan_analyze(CTX, plan_file="plan.json").risks == []
+    assert tf_plan_analyze(plan_file="plan.json").risks == []
 
 
 def test_cannot_read_outside_plan_dir(client, auth_headers, plan_dir):

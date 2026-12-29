@@ -1,5 +1,15 @@
 from __future__ import annotations
 
+import dataclasses
+import subprocess
+import sys
+
+from fastapi.testclient import TestClient
+
+from mcp_server.main import app, registry
+from network_sim.database import get_session
+from network_sim.models import NetworkNode, NodeConfig
+
 
 def test_list_tools_requires_auth(client):
     resp = client.get("/mcp/tools")
@@ -92,3 +102,37 @@ def test_config_validate_unknown_node_returns_422(client, auth_headers):
 def test_unknown_tool_returns_404(client, auth_headers):
     resp = client.post("/mcp/tools/does_not_exist/call", headers=auth_headers, json={})
     assert resp.status_code == 404
+
+
+def test_config_validate_reports_a_key_missing_from_the_current_config(client, auth_headers):
+    with get_session() as session:
+        node = NetworkNode(name="missing-key", site="TEST", node_type="router")
+        node.configs = [NodeConfig(key="tls", value="1.2", is_baseline=True)]
+        session.add(node)
+        session.flush()
+        node_id = node.id
+    resp = client.post(
+        "/mcp/tools/config_validate/call", headers=auth_headers, json={"node_id": node_id}
+    )
+    with get_session() as session:
+        session.delete(session.get(NetworkNode, node_id))
+    assert resp.status_code == 200
+    assert resp.json()["drift"] == [
+        {"key": "tls", "baseline_value": "1.2", "current_value": None}
+    ]
+
+
+def test_a_bug_in_a_tool_is_not_reported_as_a_caller_mistake(auth_headers, monkeypatch):
+    def broken(**_):
+        raise KeyError("bug")
+
+    spec = dataclasses.replace(registry.list()[0], name="broken", handler=broken)
+    monkeypatch.setitem(registry._tools, "broken", spec)
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post("/mcp/tools/broken/call", headers=auth_headers, json={"node_id": 1})
+    assert resp.status_code == 500
+
+
+def test_simulator_does_not_import_the_server():
+    code = "import sys, network_sim.seed; sys.exit('mcp_server' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

@@ -13,8 +13,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "sqlite:///./netpilot.db"
-
     # Bearer token(s) NetPilot will accept. In a real deployment this would
     # be replaced by short-lived tokens issued by an identity provider --
     # a single static token is intentional for a local portfolio project,

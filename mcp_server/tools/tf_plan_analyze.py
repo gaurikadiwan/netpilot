@@ -15,13 +15,12 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from mcp_server.audit import audit_call
-from mcp_server.auth import CallerContext, Scope, require_scope
+from mcp_server.auth import Scope
 from mcp_server.config import settings
-
-REQUIRED_SCOPE = Scope.PLAN
+from mcp_server.errors import ToolInputError
+from mcp_server.tools.base import ToolSpec
 
 _MAX_PLAN_BYTES = 10 * 1024 * 1024
 _ANYWHERE = {"0.0.0.0/0", "::/0"}
@@ -38,6 +37,14 @@ _STATEFUL_TYPES = {
 }
 
 Action = Literal["create", "update", "delete", "replace"]
+
+
+class TfPlanAnalyzeArgs(BaseModel):
+    plan_file: str = Field(
+        min_length=1,
+        max_length=255,
+        description="Plan JSON file name, relative to the server's plan directory.",
+    )
 
 
 class ResourceChange(BaseModel):
@@ -66,17 +73,19 @@ def _load_plan(plan_file: str) -> dict[str, Any]:
         # resolve() follows symlinks and "..", so this checks the real target.
         path = (root / plan_file).resolve()
         if not path.is_relative_to(root) or not path.is_file():
-            raise ValueError(f"No plan file named '{plan_file}'")
+            raise ToolInputError(f"No plan file named '{plan_file}'")
         if path.stat().st_size > _MAX_PLAN_BYTES:
-            raise ValueError("Plan file is larger than the 10 MB limit")
+            raise ToolInputError("Plan file is larger than the 10 MB limit")
         plan = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ValueError(f"Can't read plan file '{plan_file}'") from exc
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ValueError("Plan file is not JSON. Create it with `terraform show -json`.") from exc
+        raise ToolInputError(
+            "Plan file is not JSON. Create it with `terraform show -json`."
+        ) from exc
+    except (OSError, ValueError) as exc:  # ValueError: a null byte in the name
+        raise ToolInputError(f"Can't read plan file '{plan_file}'") from exc
 
     if not isinstance(plan, dict) or "format_version" not in plan:
-        raise ValueError("File is not a Terraform plan. Create it with `terraform show -json`.")
+        raise ToolInputError("File is not a Terraform plan. Create it with `terraform show -json`.")
     return plan
 
 
@@ -163,43 +172,43 @@ def _find_risks(address: str, type_: str, action: Action, after: dict[str, Any])
     return risks
 
 
-def tf_plan_analyze(ctx: CallerContext, plan_file: str) -> TfPlanAnalyzeResult:
-    require_scope(ctx, REQUIRED_SCOPE)
+def tf_plan_analyze(plan_file: str) -> TfPlanAnalyzeResult:
+    plan = _load_plan(plan_file)
 
-    with audit_call(
-        tool="tf_plan_analyze",
-        scope_required=REQUIRED_SCOPE.value,
-        arguments={"plan_file": plan_file},
-    ) as record:
-        plan = _load_plan(plan_file)
+    summary: dict[Action, int] = {"create": 0, "update": 0, "delete": 0, "replace": 0}
+    changes: list[ResourceChange] = []
+    risks: list[Risk] = []
 
-        summary: dict[Action, int] = {"create": 0, "update": 0, "delete": 0, "replace": 0}
-        changes: list[ResourceChange] = []
-        risks: list[Risk] = []
-
-        try:
-            for resource in plan.get("resource_changes") or []:
-                change = resource["change"]
-                action = _classify(change["actions"])
-                if action is None:
-                    continue
-                address = resource["address"]
-                summary[action] += 1
-                changes.append(
-                    ResourceChange(
-                        address=address,
-                        action=action,
-                        changed_attributes=_changed_attributes(change),
-                    )
+    try:
+        for resource in plan.get("resource_changes") or []:
+            change = resource["change"]
+            action = _classify(change["actions"])
+            if action is None:
+                continue
+            address = resource["address"]
+            summary[action] += 1
+            changes.append(
+                ResourceChange(
+                    address=address,
+                    action=action,
+                    changed_attributes=_changed_attributes(change),
                 )
-                risks += _find_risks(
-                    address, resource["type"], action, change.get("after") or {}
-                )
-        except (KeyError, TypeError, AttributeError) as exc:
-            raise ValueError("Plan file does not have the expected Terraform structure") from exc
+            )
+            risks += _find_risks(
+                address, resource["type"], action, change.get("after") or {}
+            )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ToolInputError("Plan file does not have the expected Terraform structure") from exc
 
-        risks.sort(key=lambda r: (r.severity != "high", r.address))
-        record.result_summary = f"{len(changes)} change(s), {len(risks)} risk(s)"
-        return TfPlanAnalyzeResult(
-            plan_file=plan_file, summary=summary, changes=changes, risks=risks
-        )
+    risks.sort(key=lambda r: (r.severity != "high", r.address))
+    return TfPlanAnalyzeResult(plan_file=plan_file, summary=summary, changes=changes, risks=risks)
+
+
+SPEC = ToolSpec(
+    name="tf_plan_analyze",
+    description="Summarise a Terraform plan JSON file and flag risky changes.",
+    required_scope=Scope.PLAN,
+    args_model=TfPlanAnalyzeArgs,
+    handler=tf_plan_analyze,
+    summarise=lambda r: f"{len(r.changes)} change(s), {len(r.risks)} risk(s)",
+)

@@ -3,11 +3,22 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from mcp_server.config import settings
 from network_sim.models import Base
+
+
+class DatabaseSettings(BaseSettings):
+    """The simulator's own config, so it doesn't depend on the server."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "sqlite:///./netpilot.db"
+
+
+settings = DatabaseSettings()
 
 
 def _connect_args(database_url: str) -> dict:

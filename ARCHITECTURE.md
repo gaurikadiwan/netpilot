@@ -9,36 +9,53 @@ This document describes the system **as it exists today** (Milestone 2).
 Milestone 3 will add the one mutating tool (`apply_remediation`) behind a
 human-approval gate; nothing in that work is implemented yet.
 
+## Code layout
+
+| Module | Responsibility |
+|---|---|
+| `mcp_server/main.py` | HTTP only: routes, reading the bearer token, turning errors into responses |
+| `mcp_server/tools/base.py` | `ToolSpec` and `ToolRegistry`: the checks every tool call goes through |
+| `mcp_server/tools/catalog.py` | The list of tools this server offers |
+| `mcp_server/tools/<tool>.py` | One tool: its arguments, result, handler and `SPEC` |
+| `mcp_server/auth.py` | Tokens and scopes |
+| `mcp_server/audit.py` | The audit log |
+| `mcp_server/errors.py` | Errors a caller can be told about, and their HTTP status |
+| `mcp_server/config.py` | Server settings |
+| `network_sim/` | The simulated network and its database |
+
+Dependencies point one way: `main` uses the registry, the registry runs the
+tools, and tools use `network_sim`. The simulator never imports the server,
+and tools never import anything from HTTP.
+
 ## Tool registry
 
-Tools live under `mcp_server/tools/`. Each tool is a plain Python function
-plus two Pydantic models (arguments and result). The registry
-(`mcp_server/tools/base.py`) stores a `ToolSpec` per tool:
+A tool is a handler function plus a `ToolSpec`:
 
 - `name` / `description`
 - `required_scope` (`read`, `plan`, or `mutate`)
-- `args_model` (Pydantic) — used both for validation and for
+- `args_model` (Pydantic), used both to validate arguments and for the
   `input_schema()` advertised to clients
-- `handler` — `handler(ctx, **parsed_args)`
+- `handler`, called as `handler(**validated_args)`
+- `summarise`, which turns a result into one line for the audit log
 
-`mcp_server/main.py` constructs a single `ToolRegistry`, registers every
-tool, and exposes two endpoints:
+`ToolRegistry.call` is the only way to run a tool. In order, it:
+
+1. finds the tool
+2. checks the caller holds the required scope
+3. validates the arguments
+4. runs the handler and writes the audit line
+
+Handlers contain none of this, so a new tool can't forget a check. To add
+one, write its module with a `SPEC` and list it in `catalog.py`.
+
+`mcp_server/main.py` exposes the registry through two endpoints:
 
 | HTTP | Purpose |
 |---|---|
 | `GET /mcp/tools` | Authenticated list of tools and their input schemas |
-| `POST /mcp/tools/{tool_name}/call` | Authenticate, look up the spec, validate args, invoke the handler |
+| `POST /mcp/tools/{tool_name}/call` | Authenticate, then hand over to `ToolRegistry.call` |
 
-Handlers never talk HTTP. They receive a `CallerContext` and typed
-arguments. That split is the whole point of the registry: swapping HTTP
-for MCP later is a `main.py` change, not a tools change.
-
-Every tool follows the same shape:
-
-1. A module-level `REQUIRED_SCOPE` constant
-2. Pydantic args and result models
-3. `require_scope(ctx, REQUIRED_SCOPE)` as the first line of the handler
-4. The rest of the body wrapped in `audit_call(...)`
+Swapping HTTP for MCP later means changing this file, not the tools.
 
 ## Auth and scopes
 
@@ -56,7 +73,7 @@ Scopes, low to high privilege:
 | `plan` | Compute or analyze a proposed change without applying it | `tf_plan_analyze` |
 | `mutate` | Apply a change | none (reserved for Milestone 3) |
 
-`require_scope` is an exact-scope check: a token must hold the scope the
+The scope check is exact: a token must hold the scope the
 tool declares. `tf_plan_analyze` requires `plan` even though it does not
 mutate anything, because Terraform plan JSON can leak infrastructure
 topology.
@@ -70,9 +87,8 @@ to apply a change.
 `mcp_server/audit.py` writes one JSON line per tool call to
 `AUDIT_LOG_PATH` (success or failure). Each line includes the tool name,
 required scope, arguments, status, a short result summary, any error, and
-duration. `audit_call` is a context manager: tools set
-`record.result_summary` on the happy path; exceptions are recorded and
-re-raised.
+duration. The registry wraps every handler in
+`audit_call`, a context manager that records exceptions and re-raises them.
 
 Calls turned away before a tool runs are logged too, with status `refused`
 and a reason: `missing token`, `wrong token`, `missing scope`,

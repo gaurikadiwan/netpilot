@@ -1,7 +1,7 @@
 """k8s_inspect -- read-only tool.
 
 Summarises deployments and pods in one namespace of the local cluster and
-points out what looks unhealthy. Requires the `read` scope.
+points out what looks unhealthy.
 
 Two deliberate limits:
   - The kubeconfig context is fixed by server config (`KUBE_CONTEXT`), never
@@ -18,17 +18,22 @@ from typing import Any
 from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from urllib3.exceptions import HTTPError
 
-from mcp_server.audit import audit_call
-from mcp_server.auth import CallerContext, Scope, require_scope
+from mcp_server.auth import Scope
 from mcp_server.config import settings
-from mcp_server.tools.base import ToolUnavailableError
-
-REQUIRED_SCOPE = Scope.READ
+from mcp_server.errors import ToolInputError, ToolUnavailableError
+from mcp_server.tools.base import ToolSpec
 
 _REQUEST_TIMEOUT_SECONDS = 5
+
+
+class K8sInspectArgs(BaseModel):
+    # The pattern is Kubernetes' own rule for namespace names.
+    namespace: str = Field(
+        default="default", max_length=63, pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    )
 
 
 class DeploymentSummary(BaseModel):
@@ -101,51 +106,59 @@ def _summarise_pod(pod: Any) -> PodSummary:
     )
 
 
-def k8s_inspect(ctx: CallerContext, namespace: str = "default") -> K8sInspectResult:
-    require_scope(ctx, REQUIRED_SCOPE)
+def k8s_inspect(namespace: str) -> K8sInspectResult:
+    try:
+        core, apps = _load_clients()
+        # Listing a missing namespace returns an empty list, which would
+        # read as "all healthy", so check that it exists first.
+        core.read_namespace(namespace, _request_timeout=_REQUEST_TIMEOUT_SECONDS)
+        deployments = apps.list_namespaced_deployment(
+            namespace, _request_timeout=_REQUEST_TIMEOUT_SECONDS
+        ).items
+        pods = core.list_namespaced_pod(
+            namespace, _request_timeout=_REQUEST_TIMEOUT_SECONDS
+        ).items
+    except ApiException as exc:
+        if exc.status == 404:
+            raise ToolInputError(f"No namespace named '{namespace}'") from exc
+        raise ToolUnavailableError(
+            f"Kubernetes API returned an error (HTTP {exc.status})."
+        ) from exc
+    except (ConfigException, HTTPError, OSError) as exc:
+        # Generic on purpose: the original message can include the API
+        # server address or local file paths.
+        raise ToolUnavailableError(
+            f"Can't reach the Kubernetes cluster for context '{settings.kube_context}'."
+        ) from exc
 
-    with audit_call(
-        tool="k8s_inspect",
-        scope_required=REQUIRED_SCOPE.value,
-        arguments={"namespace": namespace},
-    ) as record:
-        try:
-            core, apps = _load_clients()
-            # Listing a missing namespace returns an empty list, which would
-            # read as "all healthy", so check that it exists first.
-            core.read_namespace(namespace, _request_timeout=_REQUEST_TIMEOUT_SECONDS)
-            deployments = apps.list_namespaced_deployment(
-                namespace, _request_timeout=_REQUEST_TIMEOUT_SECONDS
-            ).items
-            pods = core.list_namespaced_pod(
-                namespace, _request_timeout=_REQUEST_TIMEOUT_SECONDS
-            ).items
-        except ApiException as exc:
-            if exc.status == 404:
-                raise ValueError(f"No namespace named '{namespace}'") from exc
-            raise ToolUnavailableError(
-                f"Kubernetes API returned an error (HTTP {exc.status})."
-            ) from exc
-        except (ConfigException, HTTPError, OSError) as exc:
-            # Generic on purpose: the original message can include the API
-            # server address or local file paths.
-            raise ToolUnavailableError(
-                f"Can't reach the Kubernetes cluster for context '{settings.kube_context}'."
-            ) from exc
+    deployment_summaries = [_summarise_deployment(d) for d in deployments]
+    pod_summaries = [_summarise_pod(p) for p in pods]
+    return K8sInspectResult(
+        namespace=namespace,
+        healthy=_count_unhealthy(deployment_summaries, pod_summaries) == 0,
+        deployments=deployment_summaries,
+        pods=pod_summaries,
+    )
 
-        deployment_summaries = [_summarise_deployment(d) for d in deployments]
-        pod_summaries = [_summarise_pod(p) for p in pods]
-        unhealthy = sum(not d.healthy for d in deployment_summaries) + sum(
-            not p.ready and p.phase != "Succeeded" for p in pod_summaries
-        )
 
-        record.result_summary = (
-            f"{len(deployment_summaries)} deployment(s), {len(pod_summaries)} pod(s), "
-            f"{unhealthy} unhealthy"
-        )
-        return K8sInspectResult(
-            namespace=namespace,
-            healthy=unhealthy == 0,
-            deployments=deployment_summaries,
-            pods=pod_summaries,
-        )
+def _count_unhealthy(deployments: list[DeploymentSummary], pods: list[PodSummary]) -> int:
+    return sum(not d.healthy for d in deployments) + sum(
+        not p.ready and p.phase != "Succeeded" for p in pods
+    )
+
+
+def _summarise(result: K8sInspectResult) -> str:
+    return (
+        f"{len(result.deployments)} deployment(s), {len(result.pods)} pod(s), "
+        f"{_count_unhealthy(result.deployments, result.pods)} unhealthy"
+    )
+
+
+SPEC = ToolSpec(
+    name="k8s_inspect",
+    description="Summarise deployment and pod health in one Kubernetes namespace.",
+    required_scope=Scope.READ,
+    args_model=K8sInspectArgs,
+    handler=k8s_inspect,
+    summarise=_summarise,
+)
