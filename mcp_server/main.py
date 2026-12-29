@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import Body, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from mcp_server.audit import audit_refusal
 from mcp_server.auth import PermissionError as NetPilotPermissionError
 from mcp_server.auth import authenticate
 from mcp_server.tools.base import ToolRegistry, ToolSpec, ToolUnavailableError
@@ -119,7 +120,7 @@ def ready() -> dict:
 
 @app.get("/mcp/tools")
 def list_tools(authorization: str = Header(default="")) -> list[dict]:
-    _authenticate(authorization)
+    _authenticate(authorization, "tools/list")
     return [
         {
             "name": spec.name,
@@ -137,7 +138,7 @@ def call_tool(
     args: dict[str, Any] = Body(default_factory=dict),
     authorization: str = Header(default=""),
 ) -> Any:
-    ctx = _authenticate(authorization)
+    ctx = _authenticate(authorization, tool_name)
     try:
         return registry.call(tool_name, ctx, args)
     except KeyError as exc:
@@ -150,11 +151,13 @@ def call_tool(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def _authenticate(authorization: str):
+def _authenticate(authorization: str, tool_name: str):
     if not authorization.lower().startswith("bearer "):
+        audit_refusal(tool_name, "missing token")
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header.")
     token = authorization.split(" ", 1)[1].strip()
     try:
         return authenticate(token)
     except NetPilotPermissionError as exc:
+        audit_refusal(tool_name, "wrong token")
         raise HTTPException(status_code=401, detail=str(exc)) from exc

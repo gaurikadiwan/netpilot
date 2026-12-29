@@ -74,6 +74,11 @@ duration. `audit_call` is a context manager: tools set
 `record.result_summary` on the happy path; exceptions are recorded and
 re-raised.
 
+Calls turned away before a tool runs are logged too, with status `refused`
+and a reason: `missing token`, `wrong token`, `missing scope`,
+`unknown tool` or `invalid arguments`. These lines hold argument names but
+not values, and never the token that was presented.
+
 This is independent of chat history. After the fact you can answer "what
 did the AI layer actually call" from the log file alone.
 

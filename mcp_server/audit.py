@@ -29,7 +29,7 @@ logger.addHandler(_handler)
 @dataclass
 class AuditRecord:
     tool: str
-    scope_required: str
+    scope_required: str | None
     arguments: dict[str, Any]
     status: str = "pending"
     result_summary: str | None = None
@@ -76,3 +76,27 @@ def audit_call(tool: str, scope_required: str, arguments: dict[str, Any]) -> Ite
     finally:
         record.duration_ms = (time.perf_counter() - start) * 1000
         logger.info(record.to_json())
+
+
+def audit_refusal(
+    tool: str,
+    error: str,
+    scope_required: str | None = None,
+    argument_names: list[str] | None = None,
+) -> None:
+    """Record a call that was turned away before its tool ran.
+
+    Only argument names are kept: values haven't been validated at this point.
+    Never pass the presented token in `error` -- a mistyped token is close
+    enough to a real one that it doesn't belong in a log file.
+    """
+    record = AuditRecord(
+        tool=tool[:100],  # may come straight from the URL of an unauthenticated call
+        scope_required=scope_required,
+        arguments={},
+        status="refused",
+        error=error,
+    )
+    if argument_names:
+        record.extra["argument_names"] = argument_names
+    logger.info(record.to_json())
