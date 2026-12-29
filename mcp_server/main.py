@@ -1,8 +1,8 @@
 """NetPilot server entrypoint.
 
-Exposes the tool registry over plain HTTP for Milestone 1. Milestone 2 wires
-the same ToolRegistry up to a real MCP transport -- nothing in tools/ or
-auth.py needs to change for that, only this file.
+Exposes the tool registry over plain HTTP for now. The same ToolRegistry can
+later be wired up to a real MCP transport -- nothing in tools/ or auth.py
+needs to change for that, only this file.
 """
 
 from __future__ import annotations
@@ -11,15 +11,20 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Body, FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from mcp_server.audit import audit_refusal
 from mcp_server.auth import PermissionError as NetPilotPermissionError
 from mcp_server.auth import authenticate
-from mcp_server.tools.base import ToolRegistry, ToolSpec
+from mcp_server.tools.base import ToolRegistry, ToolSpec, ToolUnavailableError
 from mcp_server.tools.config_validate import REQUIRED_SCOPE as CONFIG_VALIDATE_SCOPE
 from mcp_server.tools.config_validate import config_validate
+from mcp_server.tools.k8s_inspect import REQUIRED_SCOPE as K8S_INSPECT_SCOPE
+from mcp_server.tools.k8s_inspect import k8s_inspect
 from mcp_server.tools.network_inventory import REQUIRED_SCOPE as NETWORK_INVENTORY_SCOPE
 from mcp_server.tools.network_inventory import network_inventory
+from mcp_server.tools.tf_plan_analyze import REQUIRED_SCOPE as TF_PLAN_ANALYZE_SCOPE
+from mcp_server.tools.tf_plan_analyze import tf_plan_analyze
 from network_sim.database import init_db
 
 
@@ -49,6 +54,21 @@ class ConfigValidateArgs(BaseModel):
     node_id: int
 
 
+class K8sInspectArgs(BaseModel):
+    # The pattern is Kubernetes' own rule for namespace names.
+    namespace: str = Field(
+        default="default", max_length=63, pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    )
+
+
+class TfPlanAnalyzeArgs(BaseModel):
+    plan_file: str = Field(
+        min_length=1,
+        max_length=255,
+        description="Plan JSON file name, relative to the server's plan directory.",
+    )
+
+
 registry = ToolRegistry()
 registry.register(
     ToolSpec(
@@ -68,6 +88,24 @@ registry.register(
         handler=config_validate,
     )
 )
+registry.register(
+    ToolSpec(
+        name="k8s_inspect",
+        description="Summarise deployment and pod health in one Kubernetes namespace.",
+        required_scope=K8S_INSPECT_SCOPE,
+        args_model=K8sInspectArgs,
+        handler=k8s_inspect,
+    )
+)
+registry.register(
+    ToolSpec(
+        name="tf_plan_analyze",
+        description="Summarise a Terraform plan JSON file and flag risky changes.",
+        required_scope=TF_PLAN_ANALYZE_SCOPE,
+        args_model=TfPlanAnalyzeArgs,
+        handler=tf_plan_analyze,
+    )
+)
 
 
 @app.get("/health")
@@ -82,7 +120,7 @@ def ready() -> dict:
 
 @app.get("/mcp/tools")
 def list_tools(authorization: str = Header(default="")) -> list[dict]:
-    _authenticate(authorization)
+    _authenticate(authorization, "tools/list")
     return [
         {
             "name": spec.name,
@@ -100,7 +138,7 @@ def call_tool(
     args: dict[str, Any] = Body(default_factory=dict),
     authorization: str = Header(default=""),
 ) -> Any:
-    ctx = _authenticate(authorization)
+    ctx = _authenticate(authorization, tool_name)
     try:
         return registry.call(tool_name, ctx, args)
     except KeyError as exc:
@@ -109,13 +147,17 @@ def call_tool(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ToolUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def _authenticate(authorization: str):
+def _authenticate(authorization: str, tool_name: str):
     if not authorization.lower().startswith("bearer "):
+        audit_refusal(tool_name, "missing token")
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header.")
     token = authorization.split(" ", 1)[1].strip()
     try:
         return authenticate(token)
     except NetPilotPermissionError as exc:
+        audit_refusal(tool_name, "wrong token")
         raise HTTPException(status_code=401, detail=str(exc)) from exc

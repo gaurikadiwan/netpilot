@@ -17,14 +17,16 @@ that safe: every tool declares an explicit permission level
 (`read` / `plan` / `mutate`), mutating actions require a separate
 approval token, and every call is audit-logged.
 
-## Status: Milestone 1 — "It runs"
+## Status: Milestone 2 — Kubernetes and Terraform inspection
 
 - [x] Simulated network inventory (Postgres)
 - [x] `network_inventory` tool (read-only)
 - [x] `config_validate` tool (read-only, flags config drift against baseline)
 - [x] Token-based auth with per-tool permission scopes
 - [x] Structured audit logging
-- [ ] Milestone 2 — Kubernetes inspection tool + Terraform plan analysis (kind + LocalStack)
+- [x] `k8s_inspect` tool (read-only, deployment and pod health in a local kind cluster)
+- [x] `tf_plan_analyze` tool (plan scope, flags risky changes in a Terraform plan)
+- [ ] Real MCP protocol transport
 - [ ] Milestone 3 — the one gated `apply_remediation` mutating tool + human approval flow
 - [ ] Milestone 4 — CI/CD pipeline, Prometheus metrics, demo
 
@@ -44,48 +46,92 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full system design.
 ## Tool interface
 
 Tools are transport-agnostic (`mcp_server/tools/base.py`) so this same
-registry can be exposed over the real MCP protocol in Milestone 2 without
+registry can later be exposed over the real MCP protocol without
 rewriting tool logic — for now they're callable over a plain HTTP endpoint
 so the project is runnable and testable end-to-end today.
 
 ## Quickstart
 
 ```bash
-# 1. Start Postgres
-docker compose up -d
-
-# 2. Install deps
+# 1. Install deps
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-# 3. Configure environment
+# 2. Configure environment. Replace the placeholder token in .env with your own.
 cp .env.example .env
+set -a; source .env; set +a   # lets the curl examples below use the token
 
-# 4. Seed simulated network data
+# 3. Seed simulated network data
 python -m network_sim.seed
 
-# 5. Run the server
+# 4. Run the server
 uvicorn mcp_server.main:app --reload
 ```
 
 API docs: http://localhost:8000/docs
 
+This uses SQLite, so there is nothing else to start. To use Postgres instead,
+run `docker compose up -d` and set
+`DATABASE_URL=postgresql://netpilot:netpilot@localhost:5432/netpilot` in `.env`.
+
 ## Example calls
 
 ```bash
 curl -s http://localhost:8000/mcp/tools \
-  -H "Authorization: Bearer dev-read-token"
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN"
 
 curl -s -X POST http://localhost:8000/mcp/tools/network_inventory/call \
-  -H "Authorization: Bearer dev-read-token" \
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"site": "brisbane-core", "status": "degraded"}'
+  -d '{"site": "BNE-01", "status": "degraded"}'
 
 curl -s -X POST http://localhost:8000/mcp/tools/config_validate/call \
-  -H "Authorization: Bearer dev-read-token" \
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"device_id": 3}'
+  -d '{"node_id": 3}'
 ```
+
+## Trying the Milestone 2 tools
+
+`tf_plan_analyze` works straight away on the included sample plan:
+
+```bash
+curl -s -X POST http://localhost:8000/mcp/tools/tf_plan_analyze/call \
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"plan_file": "sample.json"}'
+```
+
+To analyze a plan of your own from the sample module (LocalStack doesn't
+need to be running for a first plan):
+
+```bash
+cd infra/terraform
+terraform init
+terraform plan -out demo.tfplan
+terraform show -json demo.tfplan > ../plans/demo.json
+```
+
+Plan files can contain secrets in plain text, so everything in
+`infra/plans/` except the sample is git-ignored.
+
+To apply the module, start LocalStack first with
+`docker compose --profile localstack up -d`.
+
+`k8s_inspect` needs a local [kind](https://kind.sigs.k8s.io/) cluster:
+
+```bash
+kind create cluster --name netpilot
+kubectl --context kind-netpilot apply -f infra/k8s/demo.yaml
+
+curl -s -X POST http://localhost:8000/mcp/tools/k8s_inspect/call \
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"namespace": "netpilot-demo"}'
+```
+
+It only uses the `kind-netpilot` kubeconfig context (`KUBE_CONTEXT`), so it
+won't touch any other cluster you have configured.
 
 ## Testing
 
@@ -95,9 +141,8 @@ pytest -v
 
 ## Roadmap
 
-See the Status checklist above — Milestones 2–4 add Kubernetes inspection,
-Terraform plan analysis, the gated remediation tool, CI/CD, and
-observability.
+See the Status checklist above — Milestones 3–4 add the gated
+remediation tool, CI/CD, and observability.
 
 ## License
 

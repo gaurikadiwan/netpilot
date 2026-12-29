@@ -22,7 +22,8 @@ plus two Pydantic models (arguments and result). The registry
 - `handler` — `handler(ctx, **parsed_args)`
 
 `mcp_server/main.py` constructs a single `ToolRegistry`, registers every
-tool, and expos
+tool, and exposes two endpoints:
+
 | HTTP | Purpose |
 |---|---|
 | `GET /mcp/tools` | Authenticated list of tools and their input schemas |
@@ -47,7 +48,7 @@ scopes (from `NETPILOT_TOKEN_SCOPES`). A mismatch is a generic
 "invalid or missing token" error — the audit log can distinguish unknown
 vs wrong token; the HTTP response does not.
 
-Scopes, low to hh privilege:
+Scopes, low to high privilege:
 
 | Scope | Meaning | Tools today |
 |---|---|---|
@@ -72,6 +73,11 @@ required scope, arguments, status, a short result summary, any error, and
 duration. `audit_call` is a context manager: tools set
 `record.result_summary` on the happy path; exceptions are recorded and
 re-raised.
+
+Calls turned away before a tool runs are logged too, with status `refused`
+and a reason: `missing token`, `wrong token`, `missing scope`,
+`unknown tool` or `invalid arguments`. These lines hold argument names but
+not values, and never the token that was presented.
 
 This is independent of chat history. After the fact you can answer "what
 did the AI layer actually call" from the log file alone.
@@ -101,11 +107,13 @@ flowchart LR
 - `network_inventory` / `config_validate` read the simulated network from
   SQLAlchemy (`DATABASE_URL`: SQLite by default, Postgres via
   `docker-compose`).
-- `k8s_inspect` uses the official Kubernetes Python client against whatever
-  kubeconfig is on the machine (a local `kind` cluster named `netpilot`
-  in the documented setup). The server does not create the cluster.
+- `k8s_inspect` uses the official Kubernetes Python client against one fixed
+  kubeconfig context, `KUBE_CONTEXT` (default `kind-netpilot`, a local `kind`
+  cluster). It ignores the current `kubectl` context, so it can't inspect
+  another cluster by accident. The server does not create the cluster.
 - `tf_plan_analyze` parses an existing `terraform show -json` document.
-  It never runs Terraform. The sample module in `infra/terraform/`
+  It never runs Terraform, only reads files inside `TF_PLAN_DIR`, and returns
+  attribute names but never values. The sample module in `infra/terraform/`
   targets LocalStack (also in `docker-compose.yml`).
 
 ## What is explicitly out of scope until Milestone 3

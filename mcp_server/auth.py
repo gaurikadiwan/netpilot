@@ -7,7 +7,7 @@ touches any data if the caller's token doesn't hold that scope.
 Scopes, low to high privilege:
   read   -- inspect state (inventory, config, metrics)
   plan   -- compute a proposed change without applying it (e.g. a Terraform plan)
-  mutate -- apply a change. No tool in Milestone 1 uses this scope; it exists
+  mutate -- apply a change. No tool uses this scope; it exists
             now so the permission model doesn't need to change shape later.
 """
 
