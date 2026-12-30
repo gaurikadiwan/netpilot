@@ -1,9 +1,9 @@
 # NetPilot architecture
 
 NetPilot is a FastAPI service that exposes a small set of infrastructure
-inspection tools over HTTP. Tools are registered in a transport-agnostic
-registry so the same handlers can later be served over a real MCP
-transport without rewriting tool logic.
+inspection tools to AI assistants over the Model Context Protocol (MCP), and
+over plain HTTP for people. Both serve the same registry of tools, which
+knows nothing about either.
 
 This document describes the system **as it exists today** (Milestone 3).
 
@@ -11,7 +11,8 @@ This document describes the system **as it exists today** (Milestone 3).
 
 | Module | Responsibility |
 |---|---|
-| `mcp_server/main.py` | HTTP only: routes, reading the bearer token, turning errors into responses |
+| `mcp_server/main.py` | Puts the app together and serves the tools over plain HTTP |
+| `mcp_server/mcp_endpoint.py` | Serves the tools over MCP |
 | `mcp_server/tools/base.py` | `ToolSpec` and `ToolRegistry`: the checks every tool call goes through |
 | `mcp_server/tools/catalog.py` | The list of tools this server offers |
 | `mcp_server/tools/<tool>.py` | One tool: its arguments, result, handler and `SPEC` |
@@ -24,9 +25,9 @@ This document describes the system **as it exists today** (Milestone 3).
 | `mcp_server/config.py` | Server settings |
 | `network_sim/` | The simulated network and its database |
 
-Dependencies point one way: `main` uses the registry, the registry runs the
-tools, and tools use `network_sim`. The simulator never imports the server,
-and tools never import anything from HTTP.
+Dependencies point one way: `main` and `mcp_endpoint` use the registry, the
+registry runs the tools, and tools use `network_sim`. The simulator never
+imports the server, and tools never import anything from HTTP or MCP.
 
 ## Tool registry
 
@@ -49,14 +50,24 @@ A tool is a handler function plus a `ToolSpec`:
 Handlers contain none of this, so a new tool can't forget a check. To add
 one, write its module with a `SPEC` and list it in `catalog.py`.
 
-`mcp_server/main.py` exposes the registry through two endpoints:
+The registry is served in two ways:
 
-| HTTP | Purpose |
+| Endpoint | Purpose |
 |---|---|
+| `/mcp` | MCP over streamable HTTP, for AI assistants |
 | `GET /mcp/tools` | Authenticated list of tools and their input schemas |
 | `POST /mcp/tools/{tool_name}/call` | Authenticate, then hand over to `ToolRegistry.call` |
 
-Swapping HTTP for MCP later means changing this file, not the tools.
+The MCP endpoint differs from the plain routes in a few ways:
+
+- It lists only the tools the token's scopes allow. Calling any other tool is
+  still refused and logged.
+- Tool errors come back as readable results, so the assistant can adjust.
+  Details of unexpected errors stay in the server log.
+- It keeps no sessions, and checks the token on every request.
+- It only accepts requests addressed to `localhost`, so a web page can't reach
+  it through someone's browser.
+- The approval endpoints can't be reached through it.
 
 ## Auth and scopes
 
@@ -121,7 +132,9 @@ did the AI layer actually call" from the log file alone.
 
 ```mermaid
 flowchart LR
-    Client["Client<br/>(curl / AI assistant)"]
+    AI["AI assistant"]
+    Client["curl / API docs"]
+    MCP["MCP endpoint<br/>/mcp"]
     Person["Person<br/>(approver token)"]
     API["FastAPI<br/>mcp_server/main.py"]
     Auth["authenticate +<br/>CallerContext"]
@@ -134,6 +147,8 @@ flowchart LR
     Client -->|"Bearer token + JSON args"| API
     Person -->|"approve / reject"| API
     API -->|"/approvals"| PG
+    AI -->|"Bearer token + MCP"| MCP
+    MCP --> Auth
     API --> Auth
     Auth --> Registry
     Registry --> Tools
@@ -160,4 +175,4 @@ flowchart LR
 
 - Any tool that writes to the cluster or Terraform state
 - Separate accounts for approvers
-- A real MCP protocol transport (the registry is already shaped for it)
+- Reaching the MCP endpoint from another machine

@@ -17,6 +17,7 @@ import hmac
 from dataclasses import dataclass
 from enum import Enum
 
+from mcp_server.audit import audit_refusal
 from mcp_server.config import settings
 from mcp_server.errors import AuthenticationError, PermissionDeniedError
 
@@ -46,6 +47,18 @@ def authenticate(token: str) -> CallerContext:
     if token != settings.netpilot_api_token:
         raise AuthenticationError("Invalid or missing API token.")
     return CallerContext(granted_scopes=frozenset(settings.token_scopes))
+
+
+def authenticate_request(authorization: str, action: str) -> CallerContext:
+    """Authenticate an Authorization header, and log the attempt if it fails."""
+    if not authorization.lower().startswith("bearer "):
+        audit_refusal(action, "missing token")
+        raise AuthenticationError("Missing or malformed Authorization header.")
+    try:
+        return authenticate(authorization.split(" ", 1)[1].strip())
+    except AuthenticationError:
+        audit_refusal(action, "wrong token")
+        raise
 
 
 def authenticate_approver(token: str) -> None:

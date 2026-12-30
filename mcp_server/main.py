@@ -1,8 +1,8 @@
-"""NetPilot server entrypoint: serves the tool registry over HTTP.
+"""NetPilot server entrypoint.
 
-This file only translates between HTTP and the registry. Serving the same
-tools over a real MCP transport later means adding a sibling to this file,
-not changing anything it calls.
+Puts the app together and serves the tool registry over plain HTTP, which is
+handy for curl and for the API docs page. AI assistants use the MCP endpoint
+in mcp_endpoint.py instead. Both run the same registry.
 """
 
 from __future__ import annotations
@@ -13,30 +13,36 @@ from typing import Any
 from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.routing import Route
 
 from mcp_server.approvals import router as approvals_router
-from mcp_server.audit import audit_refusal
-from mcp_server.auth import CallerContext, authenticate
-from mcp_server.errors import AuthenticationError, NetPilotError
+from mcp_server.auth import authenticate_request
+from mcp_server.errors import NetPilotError
+from mcp_server.mcp_endpoint import McpEndpoint
 from mcp_server.tools.catalog import build_registry
 from network_sim.database import init_db
+
+VERSION = "0.1.0"
+registry = build_registry()
+mcp_endpoint = McpEndpoint(registry, VERSION)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    async with mcp_endpoint.run():
+        yield
 
 
 app = FastAPI(
     title="NetPilot",
     description="MCP-style infrastructure inspection tools with permission "
     "boundaries and audit logging.",
-    version="0.1.0",
+    version=VERSION,
     lifespan=lifespan,
 )
 app.include_router(approvals_router)
-registry = build_registry()
+app.router.routes.append(Route("/mcp", endpoint=mcp_endpoint))
 
 
 @app.exception_handler(NetPilotError)
@@ -56,7 +62,7 @@ def ready() -> dict:
 
 @app.get("/mcp/tools")
 def list_tools(authorization: str = Header(default="")) -> list[dict]:
-    _authenticate(authorization, "tools/list")
+    authenticate_request(authorization, "tools/list")
     return [
         {
             "name": spec.name,
@@ -74,20 +80,8 @@ def call_tool(
     args: dict[str, Any] = Body(default_factory=dict),
     authorization: str = Header(default=""),
 ) -> Any:
-    ctx = _authenticate(authorization, tool_name)
+    ctx = authenticate_request(authorization, tool_name)
     try:
         return registry.call(tool_name, ctx, args)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-def _authenticate(authorization: str, tool_name: str) -> CallerContext:
-    if not authorization.lower().startswith("bearer "):
-        audit_refusal(tool_name, "missing token")
-        raise AuthenticationError("Missing or malformed Authorization header.")
-    token = authorization.split(" ", 1)[1].strip()
-    try:
-        return authenticate(token)
-    except AuthenticationError:
-        audit_refusal(tool_name, "wrong token")
-        raise

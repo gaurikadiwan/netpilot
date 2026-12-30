@@ -21,3 +21,6 @@ infra/plans/*
 
 # Kubeconfigs hold cluster credentials
 kubeconfig*
+
+# MCP client config, which contains the API token
+.mcp.json

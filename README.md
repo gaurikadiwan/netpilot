@@ -26,8 +26,8 @@ approval token, and every call is audit-logged.
 - [x] Structured audit logging
 - [x] `k8s_inspect` tool (read-only, deployment and pod health in a local kind cluster)
 - [x] `tf_plan_analyze` tool (plan scope, flags risky changes in a Terraform plan)
-- [ ] Real MCP protocol transport
 - [x] `propose_remediation` and `apply_remediation` tools (a change needs human approval first)
+- [x] MCP endpoint, so AI assistants can use the tools directly
 - [ ] Milestone 4 — CI/CD pipeline, Prometheus metrics, demo
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full system design.
@@ -45,10 +45,11 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full system design.
 
 ## Tool interface
 
-Tools are transport-agnostic (`mcp_server/tools/base.py`) so this same
-registry can later be exposed over the real MCP protocol without
-rewriting tool logic — for now they're callable over a plain HTTP endpoint
-so the project is runnable and testable end-to-end today.
+AI assistants connect over the [Model Context Protocol](https://modelcontextprotocol.io)
+at `/mcp`. The same tools are also available as plain HTTP endpoints, which
+are easier to try with curl. Both go through one registry
+(`mcp_server/tools/base.py`), so permissions, validation and audit logging
+are identical.
 
 ## Quickstart
 
@@ -90,6 +91,29 @@ curl -s -X POST http://localhost:8000/mcp/tools/config_validate/call \
   -H "Content-Type: application/json" \
   -d '{"node_id": 3}'
 ```
+
+## Connecting an AI assistant
+
+Start the server, then add it to any MCP client that supports HTTP servers.
+Many clients take a config like this:
+
+```json
+{
+  "mcpServers": {
+    "netpilot": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp",
+      "headers": { "Authorization": "Bearer YOUR_NETPILOT_API_TOKEN" }
+    }
+  }
+}
+```
+
+That file holds your token, so don't commit it. `.mcp.json` is git-ignored
+here for that reason. Never give the assistant `NETPILOT_APPROVER_TOKEN`.
+
+The assistant only sees the tools its token's scopes allow. The endpoint
+only accepts requests addressed to `localhost`.
 
 ## Trying the Milestone 2 tools
 
@@ -172,8 +196,8 @@ pytest -v
 
 ## Roadmap
 
-See the Status checklist above — what's left is the real MCP
-transport, CI/CD, and observability.
+See the Status checklist above — what's left is CI/CD
+and observability.
 
 ## License
 
