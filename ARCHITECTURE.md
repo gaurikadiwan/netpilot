@@ -58,6 +58,9 @@ The registry is served in two ways:
 | `GET /mcp/tools` | Authenticated list of tools and their input schemas |
 | `POST /mcp/tools/{tool_name}/call` | Authenticate, then hand over to `ToolRegistry.call` |
 
+`GET /health` says the process is up. `GET /ready` returns 503 unless the
+database can be reached and has its tables. Neither needs a token.
+
 The MCP endpoint differs from the plain routes in a few ways:
 
 - It lists only the tools the token's scopes allow. Calling any other tool is
@@ -84,6 +87,9 @@ Scopes, low to high privilege:
 | `read` | Inspect state | `network_inventory`, `config_validate`, `k8s_inspect` |
 | `plan` | Compute or analyze a proposed change without applying it | `tf_plan_analyze`, `propose_remediation` |
 | `mutate` | Apply a change | `apply_remediation`, with human approval |
+
+The server refuses to start if the API token is missing, shorter than 16
+characters, or the example value this repo once shipped with.
 
 The scope check is exact: a token must hold the scope the
 tool declares. `tf_plan_analyze` requires `plan` even though it does not

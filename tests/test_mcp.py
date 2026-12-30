@@ -19,7 +19,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_server.config import settings
 from mcp_server.main import app
 
-HEADERS = {"Authorization": "Bearer test-token"}
+HEADERS = {"Authorization": "Bearer test-api-token-1234"}
 
 
 @pytest.fixture(scope="module")

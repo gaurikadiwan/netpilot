@@ -6,7 +6,7 @@ import pytest
 
 # Point the app at an isolated SQLite DB before any app module is imported.
 os.environ["DATABASE_URL"] = "sqlite:///./test_netpilot.db"
-os.environ["NETPILOT_API_TOKEN"] = "test-token"
+os.environ["NETPILOT_API_TOKEN"] = "test-api-token-1234"
 os.environ["NETPILOT_TOKEN_SCOPES"] = "read,plan"
 os.environ["NETPILOT_APPROVER_TOKEN"] = "test-approver-token"
 os.environ["AUDIT_LOG_PATH"] = "./test_audit.log"
@@ -39,4 +39,4 @@ def client() -> TestClient:
 
 @pytest.fixture
 def auth_headers() -> dict:
-    return {"Authorization": "Bearer test-token"}
+    return {"Authorization": "Bearer test-api-token-1234"}

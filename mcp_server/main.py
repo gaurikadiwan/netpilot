@@ -7,12 +7,14 @@ in mcp_endpoint.py instead. Both run the same registry.
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Route
 
 from mcp_server.approvals import router as approvals_router
@@ -20,7 +22,9 @@ from mcp_server.auth import authenticate_request
 from mcp_server.errors import NetPilotError
 from mcp_server.mcp_endpoint import McpEndpoint
 from mcp_server.tools.catalog import build_registry
-from network_sim.database import init_db
+from network_sim.database import check_db, init_db
+
+logger = logging.getLogger("netpilot")
 
 VERSION = "0.1.0"
 registry = build_registry()
@@ -52,12 +56,20 @@ def _handle_netpilot_error(_: Request, exc: NetPilotError) -> JSONResponse:
 
 @app.get("/health")
 def health() -> dict:
+    """Whether the process is up. Doesn't check anything it depends on."""
     return {"status": "ok"}
 
 
 @app.get("/ready")
-def ready() -> dict:
-    return {"status": "ready"}
+def ready() -> JSONResponse:
+    """Whether the server can do its job: 503 while the database can't be used."""
+    try:
+        check_db()
+    except SQLAlchemyError:
+        # The details can include the database address, so they stay in the log.
+        logger.exception("Readiness check failed")
+        return JSONResponse(status_code=503, content={"status": "not ready"})
+    return JSONResponse({"status": "ready"})
 
 
 @app.get("/mcp/tools")

@@ -39,12 +39,17 @@ class CallerContext:
             )
 
 
+def _matches(token: str, expected: str) -> bool:
+    """Compare in constant time. A blank expected token matches nothing."""
+    return bool(expected) and hmac.compare_digest(token.encode(), expected.encode())
+
+
 def authenticate(token: str) -> CallerContext:
     """Validate a bearer token and return the scopes it's been granted.
 
     The error doesn't say what was wrong with the token. The audit log does.
     """
-    if token != settings.netpilot_api_token:
+    if not _matches(token, settings.netpilot_api_token):
         raise AuthenticationError("Invalid or missing API token.")
     return CallerContext(granted_scopes=frozenset(settings.token_scopes))
 
@@ -63,6 +68,5 @@ def authenticate_request(authorization: str, action: str) -> CallerContext:
 
 def authenticate_approver(token: str) -> None:
     """Check the token a person uses to approve changes."""
-    expected = settings.netpilot_approver_token
-    if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
+    if not _matches(token, settings.netpilot_approver_token):
         raise AuthenticationError("Invalid or missing approver token.")

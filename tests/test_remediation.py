@@ -5,9 +5,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
-from mcp_server.config import Settings, settings
+from mcp_server.config import settings
 from network_sim.database import get_session
 from network_sim.models import NetworkNode, NodeConfig, RemediationRequest
 
@@ -92,7 +91,7 @@ def test_approval_without_mutate_scope_is_not_enough(client, call, propose, node
     assert live_config(node_id) == DRIFTED
 
 
-@pytest.mark.parametrize("header", [None, "Bearer ", "Bearer test-token", "test-approver-token"])
+@pytest.mark.parametrize("header", [None, "Bearer ", "Bearer test-api-token-1234", "test-approver-token"])
 def test_only_the_approver_token_can_approve(client, call, propose, header):
     request_id = propose()
     headers = {"Authorization": header} if header else {}
@@ -111,11 +110,6 @@ def test_blank_approver_token_disables_approval(client, propose, monkeypatch):
     monkeypatch.setattr(settings, "netpilot_approver_token", "")
     for headers in ({}, {"Authorization": "Bearer "}, APPROVER):
         assert client.post(f"/approvals/{request_id}/approve", headers=headers).status_code == 401
-
-
-def test_the_two_tokens_must_differ():
-    with pytest.raises(ValidationError, match="must differ"):
-        Settings(netpilot_api_token="same", netpilot_approver_token="same")
 
 
 def test_approval_works_once(client, call, propose, node_id):

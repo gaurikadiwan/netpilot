@@ -58,8 +58,9 @@ are identical.
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-# 2. Configure environment. Replace the placeholder token in .env with your own.
+# 2. Configure environment. The server won't start until you set a token.
 cp .env.example .env
+python -c "import secrets; print(secrets.token_hex(16))"   # paste into .env as NETPILOT_API_TOKEN
 set -a; source .env; set +a   # lets the curl examples below use the token
 
 # 3. Seed simulated network data
