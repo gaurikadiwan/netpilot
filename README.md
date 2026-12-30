@@ -17,7 +17,7 @@ that safe: every tool declares an explicit permission level
 (`read` / `plan` / `mutate`), mutating actions require a separate
 approval token, and every call is audit-logged.
 
-## Status: Milestone 2 — Kubernetes and Terraform inspection
+## Status: Milestone 3 — Changes with human approval
 
 - [x] Simulated network inventory (Postgres)
 - [x] `network_inventory` tool (read-only)
@@ -27,7 +27,7 @@ approval token, and every call is audit-logged.
 - [x] `k8s_inspect` tool (read-only, deployment and pod health in a local kind cluster)
 - [x] `tf_plan_analyze` tool (plan scope, flags risky changes in a Terraform plan)
 - [ ] Real MCP protocol transport
-- [ ] Milestone 3 — the one gated `apply_remediation` mutating tool + human approval flow
+- [x] `propose_remediation` and `apply_remediation` tools (a change needs human approval first)
 - [ ] Milestone 4 — CI/CD pipeline, Prometheus metrics, demo
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full system design.
@@ -72,7 +72,7 @@ API docs: http://localhost:8000/docs
 
 This uses SQLite, so there is nothing else to start. To use Postgres instead,
 run `docker compose up -d` and set
-`DATABASE_URL=postgresql://netpilot:netpilot@localhost:5432/netpilot` in `.env`.
+`DATABASE_URL=postgresql+psycopg2://netpilot:netpilot@localhost:5432/netpilot` in `.env`.
 
 ## Example calls
 
@@ -133,6 +133,37 @@ curl -s -X POST http://localhost:8000/mcp/tools/k8s_inspect/call \
 It only uses the `kind-netpilot` kubeconfig context (`KUBE_CONTEXT`), so it
 won't touch any other cluster you have configured.
 
+## Fixing drift, with human approval
+
+The assistant can propose a fix but can't approve it. To try both sides, set
+these in `.env`, load it again with `set -a; source .env; set +a`, and restart
+the server:
+
+```bash
+NETPILOT_TOKEN_SCOPES=read,plan,mutate
+NETPILOT_APPROVER_TOKEN=   # a second token, different from NETPILOT_API_TOKEN
+```
+
+```bash
+# Assistant: propose resetting node 3 to its baseline. Note the request_id.
+curl -s -X POST http://localhost:8000/mcp/tools/propose_remediation/call \
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"node_id": 3}'
+
+# Person: review what's waiting, then approve it (or use /reject).
+curl -s http://localhost:8000/approvals \
+  -H "Authorization: Bearer $NETPILOT_APPROVER_TOKEN"
+curl -s -X POST http://localhost:8000/approvals/1/approve \
+  -H "Authorization: Bearer $NETPILOT_APPROVER_TOKEN"
+
+# Assistant: apply it. Before approval, this returns 403.
+curl -s -X POST http://localhost:8000/mcp/tools/apply_remediation/call \
+  -H "Authorization: Bearer $NETPILOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"request_id": 1}'
+```
+
 ## Testing
 
 ```bash
@@ -141,8 +172,8 @@ pytest -v
 
 ## Roadmap
 
-See the Status checklist above — Milestones 3–4 add the gated
-remediation tool, CI/CD, and observability.
+See the Status checklist above — what's left is the real MCP
+transport, CI/CD, and observability.
 
 ## License
 

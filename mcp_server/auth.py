@@ -7,12 +7,13 @@ caller without it before the tool touches any data.
 Scopes, low to high privilege:
   read   -- inspect state (inventory, config, metrics)
   plan   -- compute a proposed change without applying it (e.g. a Terraform plan)
-  mutate -- apply a change. No tool uses this scope; it exists
-            now so the permission model doesn't need to change shape later.
+  mutate -- apply a change. Holding it is not enough: apply_remediation also
+            needs a request approved with the separate approver token.
 """
 
 from __future__ import annotations
 
+import hmac
 from dataclasses import dataclass
 from enum import Enum
 
@@ -45,3 +46,10 @@ def authenticate(token: str) -> CallerContext:
     if token != settings.netpilot_api_token:
         raise AuthenticationError("Invalid or missing API token.")
     return CallerContext(granted_scopes=frozenset(settings.token_scopes))
+
+
+def authenticate_approver(token: str) -> None:
+    """Check the token a person uses to approve changes."""
+    expected = settings.netpilot_approver_token
+    if not expected or not hmac.compare_digest(token.encode(), expected.encode()):
+        raise AuthenticationError("Invalid or missing approver token.")

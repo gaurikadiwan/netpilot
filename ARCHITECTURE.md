@@ -5,9 +5,7 @@ inspection tools over HTTP. Tools are registered in a transport-agnostic
 registry so the same handlers can later be served over a real MCP
 transport without rewriting tool logic.
 
-This document describes the system **as it exists today** (Milestone 2).
-Milestone 3 will add the one mutating tool (`apply_remediation`) behind a
-human-approval gate; nothing in that work is implemented yet.
+This document describes the system **as it exists today** (Milestone 3).
 
 ## Code layout
 
@@ -17,6 +15,9 @@ human-approval gate; nothing in that work is implemented yet.
 | `mcp_server/tools/base.py` | `ToolSpec` and `ToolRegistry`: the checks every tool call goes through |
 | `mcp_server/tools/catalog.py` | The list of tools this server offers |
 | `mcp_server/tools/<tool>.py` | One tool: its arguments, result, handler and `SPEC` |
+| `mcp_server/approvals.py` | HTTP endpoints a person uses to approve or reject a change |
+| `mcp_server/remediation.py` | The states a remediation request moves through |
+| `mcp_server/drift.py` | Comparing a node with its baseline |
 | `mcp_server/auth.py` | Tokens and scopes |
 | `mcp_server/audit.py` | The audit log |
 | `mcp_server/errors.py` | Errors a caller can be told about, and their HTTP status |
@@ -70,17 +71,35 @@ Scopes, low to high privilege:
 | Scope | Meaning | Tools today |
 |---|---|---|
 | `read` | Inspect state | `network_inventory`, `config_validate`, `k8s_inspect` |
-| `plan` | Compute or analyze a proposed change without applying it | `tf_plan_analyze` |
-| `mutate` | Apply a change | none (reserved for Milestone 3) |
+| `plan` | Compute or analyze a proposed change without applying it | `tf_plan_analyze`, `propose_remediation` |
+| `mutate` | Apply a change | `apply_remediation`, with human approval |
 
 The scope check is exact: a token must hold the scope the
 tool declares. `tf_plan_analyze` requires `plan` even though it does not
 mutate anything, because Terraform plan JSON can leak infrastructure
 topology.
 
-Milestone 3 will keep this same model and add a **human-approval gate**
-on the one mutating tool: holding `mutate` will not be enough by itself
-to apply a change.
+## Human approval
+
+`apply_remediation` is the only tool that changes anything, and holding
+`mutate` is not enough to use it. A fix takes three steps:
+
+1. The assistant calls `propose_remediation` (`plan` scope). It stores the
+   exact changes as a pending request and touches nothing else.
+2. A person reviews the request at `GET /approvals` and approves or rejects
+   it. These endpoints take `NETPILOT_APPROVER_TOKEN`, are not in the tool
+   list, and refuse the assistant's token. The server won't start if the two
+   tokens are the same, and nothing can be approved while the approver
+   token is blank.
+3. The assistant calls `apply_remediation` with the request id.
+
+An approval covers only the changes in that request, works once, and expires
+after `APPROVAL_TTL_MINUTES` (default 15). If the node's config has changed
+since the proposal, the call fails and nothing is applied.
+
+The changes are made to the simulated network in the database. There is one
+shared approver token, so the audit log shows that a request was approved
+but not which person approved it.
 
 ## Audit logging
 
@@ -103,6 +122,7 @@ did the AI layer actually call" from the log file alone.
 ```mermaid
 flowchart LR
     Client["Client<br/>(curl / AI assistant)"]
+    Person["Person<br/>(approver token)"]
     API["FastAPI<br/>mcp_server/main.py"]
     Auth["authenticate +<br/>CallerContext"]
     Registry["ToolRegistry"]
@@ -112,6 +132,8 @@ flowchart LR
     TF["Terraform plan JSON<br/>on disk"]
 
     Client -->|"Bearer token + JSON args"| API
+    Person -->|"approve / reject"| API
+    API -->|"/approvals"| PG
     API --> Auth
     Auth --> Registry
     Registry --> Tools
@@ -123,6 +145,8 @@ flowchart LR
 - `network_inventory` / `config_validate` read the simulated network from
   SQLAlchemy (`DATABASE_URL`: SQLite by default, Postgres via
   `docker-compose`).
+- `propose_remediation`, `apply_remediation` and the approval endpoints use the
+  same database.
 - `k8s_inspect` uses the official Kubernetes Python client against one fixed
   kubeconfig context, `KUBE_CONTEXT` (default `kind-netpilot`, a local `kind`
   cluster). It ignores the current `kubectl` context, so it can't inspect
@@ -132,9 +156,8 @@ flowchart LR
   attribute names but never values. The sample module in `infra/terraform/`
   targets LocalStack (also in `docker-compose.yml`).
 
-## What is explicitly out of scope until Milestone 3
+## What is explicitly out of scope today
 
-- Any tool that writes to the cluster, Terraform state, or the
-  simulated network
-- A human-approval / second-token gate for mutations
+- Any tool that writes to the cluster or Terraform state
+- Separate accounts for approvers
 - A real MCP protocol transport (the registry is already shaped for it)

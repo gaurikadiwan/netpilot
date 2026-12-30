@@ -14,6 +14,7 @@ from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from mcp_server.approvals import router as approvals_router
 from mcp_server.audit import audit_refusal
 from mcp_server.auth import CallerContext, authenticate
 from mcp_server.errors import AuthenticationError, NetPilotError
@@ -34,6 +35,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.include_router(approvals_router)
 registry = build_registry()
 
 

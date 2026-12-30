@@ -8,6 +8,7 @@ import pytest
 os.environ["DATABASE_URL"] = "sqlite:///./test_netpilot.db"
 os.environ["NETPILOT_API_TOKEN"] = "test-token"
 os.environ["NETPILOT_TOKEN_SCOPES"] = "read,plan"
+os.environ["NETPILOT_APPROVER_TOKEN"] = "test-approver-token"
 os.environ["AUDIT_LOG_PATH"] = "./test_audit.log"
 
 from fastapi.testclient import TestClient

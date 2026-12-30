@@ -7,6 +7,7 @@ This is the same pattern used in job-fit-tracker's core/config.py.
 
 from __future__ import annotations
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +20,11 @@ class Settings(BaseSettings):
     # and is called out as a limitation in the README rather than hidden.
     netpilot_api_token: str = "change-me-local-dev-token"
     netpilot_token_scopes: str = "read,plan"
+
+    # Held by a person, never by the assistant. Blank means nobody can approve
+    # anything, so apply_remediation can't change anything either.
+    netpilot_approver_token: str = ""
+    approval_ttl_minutes: int = 15
 
     # k8s_inspect only ever uses this kubeconfig context. "kind-netpilot" is
     # the name kind gives a cluster called "netpilot".
@@ -33,6 +39,12 @@ class Settings(BaseSettings):
     @property
     def token_scopes(self) -> set[str]:
         return {s.strip() for s in self.netpilot_token_scopes.split(",") if s.strip()}
+
+    @model_validator(mode="after")
+    def _tokens_must_differ(self) -> Settings:
+        if self.netpilot_approver_token == self.netpilot_api_token:
+            raise ValueError("NETPILOT_APPROVER_TOKEN must differ from NETPILOT_API_TOKEN")
+        return self
 
 
 settings = Settings()

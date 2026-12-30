@@ -30,6 +30,12 @@ class UnknownToolError(NetPilotError):
     status_code = 404
 
 
+class ConflictError(NetPilotError):
+    """The target is no longer in a state that allows the action."""
+
+    status_code = 409
+
+
 class ToolInputError(NetPilotError):
     """The arguments are well-formed, but the tool can't act on them."""
 

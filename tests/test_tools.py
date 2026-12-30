@@ -7,6 +7,7 @@ import sys
 from fastapi.testclient import TestClient
 
 from mcp_server.main import app, registry
+from mcp_server.tools import config_validate
 from network_sim.database import get_session
 from network_sim.models import NetworkNode, NodeConfig
 
@@ -26,9 +27,11 @@ def test_list_tools_returns_registered_tools(client, auth_headers):
     assert resp.status_code == 200
     names = {tool["name"] for tool in resp.json()}
     assert names == {
+        "apply_remediation",
         "config_validate",
         "k8s_inspect",
         "network_inventory",
+        "propose_remediation",
         "tf_plan_analyze",
     }
 
@@ -126,7 +129,7 @@ def test_a_bug_in_a_tool_is_not_reported_as_a_caller_mistake(auth_headers, monke
     def broken(**_):
         raise KeyError("bug")
 
-    spec = dataclasses.replace(registry.list()[0], name="broken", handler=broken)
+    spec = dataclasses.replace(config_validate.SPEC, name="broken", handler=broken)
     monkeypatch.setitem(registry._tools, "broken", spec)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/mcp/tools/broken/call", headers=auth_headers, json={"node_id": 1})
